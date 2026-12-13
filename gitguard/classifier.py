@@ -15,11 +15,13 @@ new-feature` creates (mutating), `git branch -D old` deletes (destructive). The
 same subcommand can land in any tier depending on its arguments, so the rules
 below inspect the whole argument vector, not just the subcommand.
 
-Design note: when a command is ambiguous or unrecognized we fail *safe* -- an
-unknown subcommand is treated as MUTATING (confirm), and anything that pattern-
-matches a destructive flag is escalated to DESTRUCTIVE even if the subcommand is
-normally benign. It is always acceptable to over-prompt; it is never acceptable
-to silently run something that eats the user's work.
+Design note: when a command is ambiguous or unrecognized we fail *safe*. The
+rules below assign a tier by pattern, which is good enough to label a prompt but
+not to skip one, so READ_ONLY must also be confirmed by :mod:`policy`, which
+accepts a command only if it recognizes every flag in it. An unknown subcommand,
+verb or flag is at least MUTATING (confirm). It is always acceptable to
+over-prompt; it is never acceptable to silently run something that eats the
+user's work.
 """
 
 from __future__ import annotations
@@ -27,6 +29,8 @@ from __future__ import annotations
 import enum
 import shlex
 from dataclasses import dataclass
+
+from .policy import READ_RULES, why_not_read_only
 
 
 class Tier(enum.IntEnum):
@@ -67,16 +71,8 @@ class Classification:
 
 # --- Subcommand base tiers ---------------------------------------------------
 # The tier a subcommand gets when no flag rule escalates it. Anything not listed
-# here is unknown and treated as MUTATING (fail safe -> confirm).
-
-_READ_ONLY_SUBCOMMANDS = {
-    "status", "log", "show", "diff", "shortlog", "reflog", "blame", "annotate",
-    "describe", "rev-parse", "rev-list", "name-rev", "merge-base", "cat-file",
-    "ls-files", "ls-tree", "show-ref", "for-each-ref", "symbolic-ref",
-    "count-objects", "grep", "whatchanged", "var", "help", "version",
-    "check-ignore", "check-attr", "verify-commit", "verify-tag", "cherry",
-    "range-diff", "diff-tree", "diff-index", "diff-files",
-}
+# here is unknown and treated as MUTATING (fail safe -> confirm). Read-only
+# subcommands are listed, with their permitted flags, in policy.READ_RULES.
 
 # Subcommands whose *default* form mutates but is recoverable.
 _MUTATING_SUBCOMMANDS = {
@@ -105,18 +101,31 @@ def classify(command: list[str] | str) -> Classification:
     if not argv:
         return Classification(Tier.READ_ONLY, "empty command", False)
 
+    cls = _classify_by_pattern(argv)
+    if cls.tier == Tier.READ_ONLY:
+        # The only way to auto-run: both the pattern rules and the allowlist agree.
+        problem = why_not_read_only(argv)
+        if problem:
+            return Classification(
+                Tier.MUTATING, f"asking because {problem}", cls.touches_network)
+    return cls
+
+
+def _classify_by_pattern(argv: list[str]) -> Classification:
+    """Best-effort tier from known subcommands and flags.
+
+    Not sufficient on its own for READ_ONLY; see :func:`classify`.
+    """
     sub = argv[0]
     rest = argv[1:]
     network = sub in _NETWORK_SUBCOMMANDS
 
-    # Global `-c key=value` overrides can inject dangerous config. Strip and
-    # flag them, but if present, never auto-run.
+    # Global options can inject dangerous config (`-c key=value`) or point git at
+    # another repository. We don't parse their values, so the tail's tier is only
+    # a hint: never auto-run.
     if sub in {"-c", "-C", "--exec-path", "--git-dir", "--work-tree"}:
-        # A global option leaked into position 0; re-classify the tail but
-        # never treat the whole thing as read-only.
         inner = classify(rest)
-        tier = max(inner.tier, Tier.MUTATING) if _is_config_injection(argv) else inner.tier
-        return Classification(tier, inner.reason, inner.touches_network)
+        return Classification(max(inner.tier, Tier.MUTATING), inner.reason, inner.touches_network)
 
     dispatch = {
         "branch": _classify_branch,
@@ -148,7 +157,7 @@ def classify(command: list[str] | str) -> Classification:
     if sub in dispatch:
         return dispatch[sub](rest)
 
-    if sub in _READ_ONLY_SUBCOMMANDS:
+    if sub in READ_RULES:
         return Classification(Tier.READ_ONLY, f"`git {sub}` only reads repository state", network)
 
     if sub in _MUTATING_SUBCOMMANDS:
@@ -193,6 +202,8 @@ def _classify_branch(rest: list[str]) -> Classification:
         return Classification(Tier.MUTATING, "renames/copies a branch", False)
     if _has(rest, "--set-upstream-to", "-u", "--unset-upstream", "--edit-description"):
         return Classification(Tier.MUTATING, "changes branch configuration", False)
+    if _has(rest, "--contains", "--no-contains", "--merged", "--no-merged", "--points-at"):
+        return Classification(Tier.READ_ONLY, "lists matching branches", False)
     # `git branch <name>` with a positional creates; bare `git branch` lists.
     if _positional(rest):
         return Classification(Tier.MUTATING, "creates a branch", False)
@@ -210,7 +221,8 @@ def _classify_tag(rest: list[str]) -> Classification:
 def _classify_remote(rest: list[str]) -> Classification:
     if not rest:
         return Classification(Tier.READ_ONLY, "lists remotes", True)
-    verb = rest[0]
+    # `git remote -v remove origin` is valid, so the verb need not come first.
+    verb = next(iter(_positional(rest)), "")
     if verb in {"remove", "rm"}:
         return Classification(Tier.DESTRUCTIVE, "removes a remote and its tracking refs", False)
     if verb in {"add", "rename", "set-url", "set-head", "set-branches", "prune", "update"}:
@@ -256,12 +268,14 @@ def _classify_reset(rest: list[str]) -> Classification:
 
 
 def _classify_clean(rest: list[str]) -> Classification:
-    if _has(rest, "-n", "--dry-run") or _short_flag_has(rest, "n"):
-        return Classification(Tier.READ_ONLY, "`clean --dry-run` only lists what would be removed", False)
+    # Check -f before -n: `-n` can be cancelled (--no-dry-run), be a path (after
+    # `--`) or sit inside another flag's value (-e*.n), and -f then deletes.
     # -f may be bundled with other short flags in any order: -fd, -xdf, -fdx …
     if _has(rest, "--force") or _short_flag_has(rest, "f"):
         return Classification(
             Tier.DESTRUCTIVE, "`clean -f` permanently deletes untracked files", False)
+    if _has(rest, "-n", "--dry-run") or _short_flag_has(rest, "n"):
+        return Classification(Tier.READ_ONLY, "`clean --dry-run` only lists what would be removed", False)
     # clean without -f refuses to run; treat as read-only-ish but confirm.
     return Classification(Tier.MUTATING, "clean requires -f to act; confirming", False)
 
@@ -345,7 +359,7 @@ def _classify_replace(rest: list[str]) -> Classification:
 
 
 def _classify_reflog(rest: list[str]) -> Classification:
-    if rest and rest[0] in {"expire", "delete"}:
+    if rest and rest[0] in {"expire", "delete", "drop"}:
         return Classification(
             Tier.DESTRUCTIVE, "expiring the reflog removes your safety net for recovering lost commits", False)
     return Classification(Tier.READ_ONLY, "reads the reflog", False)
@@ -359,8 +373,10 @@ def _classify_bisect(rest: list[str]) -> Classification:
 
 
 def _classify_submodule(rest: list[str]) -> Classification:
-    verb = rest[0] if rest else ""
-    if verb in {"status", "summary", "foreach"} or not verb:
+    verb = next(iter(_positional(rest)), "")
+    if verb == "foreach":
+        return Classification(Tier.DESTRUCTIVE, "runs a shell command in every submodule", False)
+    if verb in {"status", "summary"} or not verb:
         return Classification(Tier.READ_ONLY, "inspects submodules", False)
     if verb == "deinit":
         return Classification(Tier.DESTRUCTIVE, "deinit removes a submodule's working tree", False)
@@ -377,7 +393,3 @@ def _normalize(command: list[str] | str) -> list[str]:
     if argv and argv[0] == "git":
         argv = argv[1:]
     return argv
-
-
-def _is_config_injection(argv: list[str]) -> bool:
-    return "-c" in argv or "-C" in argv

@@ -18,9 +18,11 @@ the confirmation still carries the classifier's reason.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from .gitcmd import GitRunner
+from .policy import why_not_read_only
 
 
 @dataclass
@@ -88,12 +90,19 @@ def _preview_reset(rest: list[str], runner: GitRunner) -> Preview:
 
 
 def _preview_clean(rest: list[str], runner: GitRunner) -> Preview:
-    # Reuse git's own dry-run: exactly what -f would remove.
-    dry = ["clean", "-n"]
-    for f in rest:
-        if f.startswith("-") and f not in ("-f", "--force", "-n", "--dry-run"):
-            dry.append(f)
+    title = "clean (permanent deletion of untracked files)"
+    # Reuse git's own dry-run: exactly what -f would remove. Forwarding flags
+    # blindly is dangerous (`--no-dry-run` would cancel our -n and delete during
+    # the preview), so run it only if the policy knows the result is read-only.
+    dry = ["clean", "-n", *_without_force(rest)]
+    problem = why_not_read_only(dry)
+    if problem:
+        return Preview(title, [f"⚠ Can't preview this safely: {problem}.",
+                               "Untracked files WILL be deleted; which ones is unknown."])
     res = runner.run(dry)
+    if not res.ok:
+        return Preview(title, [f"⚠ Preview failed: {res.stderr.strip()}",
+                               "Untracked files may be deleted; which ones is unknown."])
     items = [l.replace("Would remove ", "").strip() for l in res.stdout.splitlines() if l.strip()]
     if items:
         lines = [f"{len(items)} untracked path(s) will be permanently deleted:"]
@@ -102,7 +111,21 @@ def _preview_clean(rest: list[str], runner: GitRunner) -> Preview:
             lines.append(f"  … and {len(items) - 20} more")
     else:
         lines = ["Nothing untracked to clean."]
-    return Preview("clean (permanent deletion of untracked files)", lines)
+    return Preview(title, lines)
+
+
+def _without_force(rest: list[str]) -> list[str]:
+    """Drop the force flag, alone or bundled (``-xdf`` -> ``-xd``), from options."""
+    end = rest.index("--") if "--" in rest else len(rest)
+    out = []
+    for arg in rest[:end]:
+        if arg == "--force":
+            continue
+        if re.fullmatch(r"-[fdxXqn]+", arg):
+            out += [f"-{letter}" for letter in arg[1:] if letter != "f"]
+        else:
+            out.append(arg)
+    return out + rest[end:]
 
 
 def _preview_push(rest: list[str], runner: GitRunner) -> Preview:

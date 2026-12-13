@@ -39,10 +39,10 @@ git branch -D old-feature  -> destructive (deletes unmerged work)
 
 Three principles keep it honest:
 
-1. **Fail safe.** An unknown subcommand is treated as *mutating* (confirm), and
-   anything matching a destructive pattern is escalated even if the subcommand
-   is normally benign. Over-prompting is fine; silently running `reset --hard`
-   is not.
+1. **Fail safe.** A command auto-runs only if *every* flag in it is on the
+   read-only list in `gitguard/policy.py`. An unknown subcommand, verb or flag
+   means a prompt: `git log` runs, `git log --output=f` (which writes a file)
+   asks. Over-prompting is fine; silently running `reset --hard` is not.
 2. **The gate is code, not a prompt.** The model is *asked* to behave, but the
    classifier + permission gate live in `agent.py` — so even a misbehaving or
    adversarial model can't run a destructive command without you seeing the
@@ -148,6 +148,7 @@ goal --> Planner --> ToolCall(run_git, argv) --> Validator --> Classifier --> ti
 | Module | Responsibility |
 |--------|----------------|
 | `classifier.py` | flag-aware read-only / mutating / destructive tiers |
+| `policy.py` | the exact flags under which a command may run without asking |
 | `validator.py` | grounds planner proposals against real repo state (ref existence, subcommand validity) |
 | `repostate.py` | the repo-state guard (branch, ahead/behind, dirty, conflicts) |
 | `preview.py` | plan-then-apply blast-radius previews (read-only) |
@@ -191,8 +192,10 @@ This is what lets the **entire safety machinery be tested deterministically**.
 pytest -q
 ```
 
-104 tests, all offline. The classifier gets the deepest coverage (every tier,
-flag-order edge cases, `-c` config injection); the repo-state guard and agent
+194 tests, all offline. The classifier gets the deepest coverage, including
+`tests/test_read_only_policy.py`: commands that once ran without a prompt are
+replayed through the agent with every approval declined, and the repository must
+come out unchanged. The repo-state guard and agent
 loop run against **real throwaway git repos** in a tmp dir (real porcelain
 output, not mocks). CI (`.github/workflows/ci.yml`) runs the suite on Python
 3.9-3.12 plus an end-to-end CLI smoke test — no Ollama required.
