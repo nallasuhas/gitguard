@@ -42,7 +42,6 @@ def test_read_only(cmd):
     "git branch new-feature",         # create
     "git branch -m old new",          # rename
     "git tag v1.0",                   # create
-    "git checkout main",              # switch branch
     "git checkout -b feature",        # create+switch
     "git switch main",
     "git merge feature",
@@ -60,7 +59,6 @@ def test_read_only(cmd):
     "git init",
     "git mv a b",
     "git rebase --continue",
-    "git totally-made-up-subcommand", # unknown -> fail safe to mutating
 ])
 def test_mutating(cmd):
     assert classify(cmd).tier == Tier.MUTATING
@@ -95,6 +93,7 @@ def test_mutating(cmd):
     "git stash clear",
     "git remote remove origin",
     "git reflog expire --expire=now --all",
+    "git totally-made-up-subcommand", # unknown -> assume the worst
 ])
 def test_destructive(cmd):
     assert classify(cmd).tier == Tier.DESTRUCTIVE

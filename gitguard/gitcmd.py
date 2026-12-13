@@ -9,6 +9,7 @@ bounds every call so a pager or a prompt can't hang the agent.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from dataclasses import dataclass
 
@@ -70,20 +71,32 @@ class GitRunner:
                 cwd=self.cwd,
                 env=env,
                 capture_output=True,
-                text=True,
+                # Not the locale's encoding, which on Windows can't decode git's output.
+                encoding="utf-8",
+                errors="replace",
                 timeout=self.timeout,
             )
         except subprocess.TimeoutExpired as exc:
             return GitResult(
                 argv=args,
                 returncode=124,
-                stdout=exc.stdout.decode() if isinstance(exc.stdout, bytes) else (exc.stdout or ""),
-                stderr=exc.stderr.decode() if isinstance(exc.stderr, bytes) else (exc.stderr or ""),
+                stdout=exc.stdout.decode("utf-8", "replace") if isinstance(exc.stdout, bytes) else (exc.stdout or ""),
+                stderr=exc.stderr.decode("utf-8", "replace") if isinstance(exc.stderr, bytes) else (exc.stderr or ""),
                 timed_out=True,
             )
         except FileNotFoundError:
             return GitResult(args, 127, "", "git executable not found on PATH")
         return GitResult(args, proc.returncode, proc.stdout, proc.stderr)
+
+    def is_commit(self, name: str) -> bool:
+        """Whether ``name`` is an existing branch, tag or commit.
+
+        Names containing ``:`` are refused: ``:/`` is both a valid revision (a
+        message search) and the path of the whole repository.
+        """
+        if not re.fullmatch(r"[\w@][\w./@{}^~+=,#-]*", name):
+            return False
+        return self.run(["rev-parse", "--verify", "--quiet", f"{name}^{{commit}}"]).ok
 
     def is_repo(self) -> bool:
         return self.run(["rev-parse", "--is-inside-work-tree"]).stdout.strip() == "true"

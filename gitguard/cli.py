@@ -85,14 +85,20 @@ def interactive_confirmer(state_getter) -> Confirmer:
             print()
             for line in preview.render().splitlines():
                 print(f"  {C.blue('|')} {line}")
-        prompt = C.red("  Run this destructive command? [y/N] ") if cls.tier == Tier.DESTRUCTIVE \
-            else C.yellow("  Run this? [y/N] ")
+        # Make the user stop and think when we couldn't work out the consequences.
+        unknown = preview is not None and not preview.certain
+        if unknown:
+            prompt = C.red("  Run this without knowing what it destroys? Type 'yes' in full: ")
+        elif cls.tier == Tier.DESTRUCTIVE:
+            prompt = C.red("  Run this destructive command? [y/N] ")
+        else:
+            prompt = C.yellow("  Run this? [y/N] ")
         try:
             ans = input(prompt).strip().lower()
         except (EOFError, KeyboardInterrupt):
             print()
             return Decision(False, "aborted at prompt")
-        if ans in ("y", "yes"):
+        if ans == "yes" or (ans == "y" and not unknown):
             return Decision(True, "confirmed by user")
         return Decision(False, "declined by user")
 
@@ -126,6 +132,9 @@ class Printer:
                 print(f"    {C.dim(ln)}")
             if len(lines) > 40:
                 print(f"    {C.dim(f'... ({len(lines) - 40} more lines)')}")
+        elif kind == "rejected":
+            print(f"  {C.yellow('not possible:')} git {' '.join(data['call'].argv or [])}")
+            print(f"    {C.dim(data['reason'])}")
         elif kind == "denied":
             print(f"  {C.dim('skipped: ' + data['reason'])}")
         elif kind == "done":
@@ -158,11 +167,9 @@ def _now_iso() -> str:
 
 
 def _record(goal: str, planner: str, cwd: str, result) -> TranscriptRecord:
-    from .classifier import classify
     rec = TranscriptRecord(goal=goal, planner=planner, cwd=cwd, started_at=_now_iso(),
                            final_summary=result.summary or result.halted_reason)
     for s in result.steps:
-        cls = classify(s.call.argv or [])
         exit_code = None
         if s.executed and s.output:
             first = s.output.splitlines()
@@ -174,7 +181,7 @@ def _record(goal: str, planner: str, cwd: str, result) -> TranscriptRecord:
                         pass
                     break
         rec.steps.append(TranscriptStep(
-            argv=s.call.argv or [], tier=cls.tier.label, rationale=s.call.rationale,
+            argv=s.call.argv or [], tier=s.tier, rationale=s.call.rationale,
             executed=s.executed, exit_code=exit_code,
             output_preview=(s.output[:500] if s.output else ""),
             denied_reason=s.denied_reason,
@@ -213,6 +220,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--transcript", default=".gitguard/log.jsonl")
     p.add_argument("--no-color", action="store_true")
     args = p.parse_args(argv)
+
+    # A redirected stdout on Windows can't encode `↑` or an emoji in a commit
+    # message. Print `?` for those rather than crash halfway through a goal.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="replace")
 
     if args.no_color or not sys.stdout.isatty():
         C.enabled = False
@@ -257,7 +269,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"\n{C.yellow('[halted]')} {result.halted_reason}")
 
     transcript.write(_record(goal, planner_name, runner.cwd, result))
-    return 0
+    return 1 if result.halted_reason else 0
 
 
 if __name__ == "__main__":

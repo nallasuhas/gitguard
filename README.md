@@ -35,21 +35,24 @@ different tiers depending on its arguments:
 git branch                 -> read-only  (lists branches)
 git branch new-feature     -> mutating   (creates a branch)
 git branch -D old-feature  -> destructive (deletes unmerged work)
+git branch --del old       -> destructive (not recognised, so assume the worst)
 ```
 
 Three principles keep it honest:
 
-1. **Fail safe.** An unknown subcommand is treated as *mutating* (confirm), and
-   anything matching a destructive pattern is escalated even if the subcommand
-   is normally benign. Over-prompting is fine; silently running `reset --hard`
-   is not.
+1. **Fail safe.** `gitguard/policy.py` lists the flags under which a command is
+   known to be read-only, or known to lose no work. If *any* part of a command is
+   not on those lists, it is treated as destructive: `git log` runs, `git log
+   --output=f` (which writes a file) does not. Over-warning is fine; calling
+   `reset --har HEAD~2` routine is not.
 2. **The gate is code, not a prompt.** The model is *asked* to behave, but the
    classifier + permission gate live in `agent.py` — so even a misbehaving or
    adversarial model can't run a destructive command without you seeing the
    preview first.
-3. **Previews are read-only.** Every "here's what will happen" is built from
-   dry-runs and `rev-list`/`diff --stat` counts, so generating the preview never
-   changes anything.
+3. **Previews are read-only, and admit what they don't know.** They are built
+   from dry runs and queries that must pass the same read-only list. If the
+   command isn't fully understood or a query fails, the preview says it can't
+   tell, and you must type `yes` in full instead of `y`.
 
 ### Plan-then-apply previews
 
@@ -58,10 +61,15 @@ For destructive commands a yes/no isn't enough — you need the blast radius
 
 - `reset --hard <ref>` -> which commits get dropped **and** which uncommitted
   edits are lost
+- `checkout <path>`, `restore`, `rm -f` -> which uncommitted edits are lost
 - `clean -fd` -> the exact untracked files that would be deleted (via `clean -n`)
-- `push --force` -> how many upstream commits you'd overwrite
-- `branch -D <name>` -> whether the branch is unmerged and what becomes unreachable
-- `rebase <base>` -> how many commits get replayed with new SHAs
+- `push --force` -> which commits leave the remote branch, or that it has commits
+  you never fetched (asks the remote via `push --dry-run`)
+- `branch -D <names>` -> which commits are then on no branch or tag
+- `rebase <base>` -> which commits get replayed with new SHAs
+
+`gc --prune`, `reflog expire`, `filter-branch`, `submodule foreach` and `bisect
+run` have no such preview; GitGuard says so.
 
 ### Repo-state guard
 
@@ -72,19 +80,19 @@ surfaced (and warned about) on each turn.
 
 ### Command validation
 
-Before a proposed command reaches the classifier, it passes through a
-**validator** (`gitguard/validator.py`) that checks it against the actual
-repository state using read-only git queries:
+Before you are asked to approve a command, a **validator**
+(`gitguard/validator.py`) checks that it can work at all, using read-only git
+queries:
 
-- **Subcommand existence** — is `argv[0]` a real git subcommand? (via `git help -a`)
-- **Ref existence** — do branch/tag refs referenced in the command actually exist?
-  (via `git rev-parse --verify`)
-- **Redundancy** — is the command a no-op given the current state? (e.g.
-  switching to the branch you're already on)
+- **The subcommand exists**, counting your aliases and installed extensions
+- **The branch or commit exists**, for `switch`, `merge`, `rebase`, `cherry-pick`,
+  `revert` and `branch -d`
+- **It would do something**, so not switching to the branch you're already on
 
-A validation failure raises a `PlannerError` with a specific message, and the
-agent's retry loop feeds it back to the planner so it can propose a corrected
-command — the same pattern used for malformed JSON replies.
+It rejects only what git would certainly refuse; anything else passes, and git
+reports its own errors. A rejection is recorded as the outcome of that step, so
+the planner sees the reason ("there is no branch named 'faeture'. Local branches:
+feature, main") when it picks the next command.
 
 ---
 
@@ -148,7 +156,8 @@ goal --> Planner --> ToolCall(run_git, argv) --> Validator --> Classifier --> ti
 | Module | Responsibility |
 |--------|----------------|
 | `classifier.py` | flag-aware read-only / mutating / destructive tiers |
-| `validator.py` | grounds planner proposals against real repo state (ref existence, subcommand validity) |
+| `policy.py` | the exact flags under which a command is known to be read-only or recoverable |
+| `validator.py` | stops commands that cannot work (no such branch or subcommand) before you are asked |
 | `repostate.py` | the repo-state guard (branch, ahead/behind, dirty, conflicts) |
 | `preview.py` | plan-then-apply blast-radius previews (read-only) |
 | `agent.py` | the observe-decide-act loop + the permission gate + denied-command dedup |
@@ -191,11 +200,16 @@ This is what lets the **entire safety machinery be tested deterministically**.
 pytest -q
 ```
 
-104 tests, all offline. The classifier gets the deepest coverage (every tier,
-flag-order edge cases, `-c` config injection); the repo-state guard and agent
+495 tests, all offline. The classifier gets the deepest coverage, including
+`tests/test_read_only_policy.py`: commands that once ran without a prompt are
+replayed through the agent with every approval declined, and the repository must
+come out unchanged. `tests/test_labels_and_previews.py` runs destructive commands
+for real and checks that every lost file and commit was in the preview. The
+repo-state guard and agent
 loop run against **real throwaway git repos** in a tmp dir (real porcelain
-output, not mocks). CI (`.github/workflows/ci.yml`) runs the suite on Python
-3.9-3.12 plus an end-to-end CLI smoke test — no Ollama required.
+output, not mocks). CI (`.github/workflows/ci.yml`) runs the suite on Linux
+and Windows with Python 3.9 and 3.14, plus an end-to-end CLI smoke test — no
+Ollama required.
 
 ---
 
@@ -209,10 +223,9 @@ output, not mocks). CI (`.github/workflows/ci.yml`) runs the suite on Python
   every turn and block/warn before the next command.
 - **Plan-then-apply.** Previewing a rebase or a hard reset from read-only
   queries turns "trust me" into "here are the exact commits and files at risk."
-- **Validation before classification.** The validator catches hallucinated
-  branch names and invented subcommands *before* they reach the safety gate,
-  feeding errors back to the planner for a retry — the same pattern used for
-  malformed JSON.
+- **Validation is not a safety measure.** The validator catches misspelt branches
+  and invented subcommands so you aren't asked to approve them. It is free to let
+  doubtful commands through, because the safety gate does not depend on it.
 
 ## License
 
