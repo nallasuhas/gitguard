@@ -4,13 +4,31 @@ Every run appends a JSON-lines record of the goal and each step (command,
 classification, whether it executed, output, and any denial). This gives you a
 reviewable history of which commands solved which task, and a `replay` command
 that re-prints a past session without touching the repo.
+
+By default the log lives in the git directory, where it cannot be committed.
+Credentials in URLs and authorization headers are removed before writing.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import asdict, dataclass, field
+
+
+_URL_LOGIN = re.compile(r"\b([a-z][a-z0-9+.-]*://)([^/\s]*)@", re.I)
+_AUTH_HEADER = re.compile(r"(\bauthorization:[ \t]*)(?:(?:basic|bearer|token)[ \t]+)?\S+", re.I)
+
+
+def redact(text: str) -> str:
+    """``text`` without the credentials git is commonly configured with."""
+    def hide(match: re.Match) -> str:
+        scheme, login = match.groups()
+        if scheme.lower().endswith("ssh://") and ":" not in login:
+            return match.group()  # just a user name, as in ssh://git@github.com
+        return f"{scheme}***@"
+    return _AUTH_HEADER.sub(r"\1***", _URL_LOGIN.sub(hide, text))
 
 
 @dataclass
@@ -61,5 +79,14 @@ class Transcript:
 
 
 def _record_to_dict(record: TranscriptRecord) -> dict:
-    d = asdict(record)
-    return d
+    return _redact_all(asdict(record))
+
+
+def _redact_all(value):
+    if isinstance(value, str):
+        return redact(value)
+    if isinstance(value, list):
+        return [_redact_all(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _redact_all(v) for k, v in value.items()}
+    return value

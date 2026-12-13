@@ -141,7 +141,7 @@ gitguard replay                  # re-print the transcript of past sessions
 --explain        learning mode: propose + classify every command, run nothing
 --yes            auto-approve gated commands (scratch repos only!)
 --max-steps N    step budget before the loop halts (default 12)
---transcript F   JSON-lines log (default .gitguard/log.jsonl)
+--transcript F   JSON-lines log (default .git/gitguard/log.jsonl, so it's never committed)
 --no-color       disable ANSI color
 ```
 
@@ -206,7 +206,7 @@ This is what lets the **entire safety machinery be tested deterministically**.
 pytest -q
 ```
 
-518 tests, all offline. The classifier gets the deepest coverage, including
+528 tests, all offline. The classifier gets the deepest coverage, including
 `tests/test_read_only_policy.py`: commands that once ran without a prompt are
 replayed through the agent with every approval declined, and the repository must
 come out unchanged. `tests/test_labels_and_previews.py` runs destructive commands
