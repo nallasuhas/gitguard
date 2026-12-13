@@ -9,6 +9,7 @@ bounds every call so a pager or a prompt can't hang the agent.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from dataclasses import dataclass
 
@@ -84,6 +85,16 @@ class GitRunner:
         except FileNotFoundError:
             return GitResult(args, 127, "", "git executable not found on PATH")
         return GitResult(args, proc.returncode, proc.stdout, proc.stderr)
+
+    def is_commit(self, name: str) -> bool:
+        """Whether ``name`` is an existing branch, tag or commit.
+
+        Names containing ``:`` are refused: ``:/`` is both a valid revision (a
+        message search) and the path of the whole repository.
+        """
+        if not re.fullmatch(r"[\w@][\w./@{}^~+=,#-]*", name):
+            return False
+        return self.run(["rev-parse", "--verify", "--quiet", f"{name}^{{commit}}"]).ok
 
     def is_repo(self) -> bool:
         return self.run(["rev-parse", "--is-inside-work-tree"]).stdout.strip() == "true"

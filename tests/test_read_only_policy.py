@@ -201,18 +201,18 @@ def test_destructive_bypasses_are_labelled_destructive(argv):
 ], ids=str)
 def test_clean_preview_lists_exactly_what_is_deleted(args, listed, sandbox):
     runner = GitRunner(cwd=str(sandbox / "repo"))
-    preview = build_preview(["clean", *args], runner).render()
+    preview = build_preview(["clean", *args], runner).lines
     assert (sandbox / "repo" / "untracked.txt").exists()
     runner.run(["clean", *args])
     assert (sandbox / "repo" / "untracked.txt").exists() is not listed
-    assert ("untracked.txt" in preview) is listed
+    assert any("untracked.txt" in line for line in preview) is listed
 
 
 def test_clean_preview_never_claims_safety_when_it_cannot_tell(sandbox):
     runner = GitRunner(cwd=str(sandbox / "repo"))
-    text = build_preview(["clean", "-fd", "--no-dry-run"], runner).render()
-    assert "Nothing untracked" not in text
-    assert "unknown" in text
+    preview = build_preview(["clean", "-fd", "--no-dry-run"], runner)
+    assert not preview.certain
+    assert "Nothing untracked" not in preview.render()
 
 
 def test_reason_names_the_part_that_was_not_recognised():

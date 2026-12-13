@@ -35,21 +35,24 @@ different tiers depending on its arguments:
 git branch                 -> read-only  (lists branches)
 git branch new-feature     -> mutating   (creates a branch)
 git branch -D old-feature  -> destructive (deletes unmerged work)
+git branch --del old       -> destructive (not recognised, so assume the worst)
 ```
 
 Three principles keep it honest:
 
-1. **Fail safe.** A command auto-runs only if *every* flag in it is on the
-   read-only list in `gitguard/policy.py`. An unknown subcommand, verb or flag
-   means a prompt: `git log` runs, `git log --output=f` (which writes a file)
-   asks. Over-prompting is fine; silently running `reset --hard` is not.
+1. **Fail safe.** `gitguard/policy.py` lists the flags under which a command is
+   known to be read-only, or known to lose no work. If *any* part of a command is
+   not on those lists, it is treated as destructive: `git log` runs, `git log
+   --output=f` (which writes a file) does not. Over-warning is fine; calling
+   `reset --har HEAD~2` routine is not.
 2. **The gate is code, not a prompt.** The model is *asked* to behave, but the
    classifier + permission gate live in `agent.py` — so even a misbehaving or
    adversarial model can't run a destructive command without you seeing the
    preview first.
-3. **Previews are read-only.** Every "here's what will happen" is built from
-   dry-runs and `rev-list`/`diff --stat` counts, so generating the preview never
-   changes anything.
+3. **Previews are read-only, and admit what they don't know.** They are built
+   from dry runs and queries that must pass the same read-only list. If the
+   command isn't fully understood or a query fails, the preview says it can't
+   tell, and you must type `yes` in full instead of `y`.
 
 ### Plan-then-apply previews
 
@@ -58,10 +61,15 @@ For destructive commands a yes/no isn't enough — you need the blast radius
 
 - `reset --hard <ref>` -> which commits get dropped **and** which uncommitted
   edits are lost
+- `checkout <path>`, `restore`, `rm -f` -> which uncommitted edits are lost
 - `clean -fd` -> the exact untracked files that would be deleted (via `clean -n`)
-- `push --force` -> how many upstream commits you'd overwrite
-- `branch -D <name>` -> whether the branch is unmerged and what becomes unreachable
-- `rebase <base>` -> how many commits get replayed with new SHAs
+- `push --force` -> which commits leave the remote branch, or that it has commits
+  you never fetched (asks the remote via `push --dry-run`)
+- `branch -D <names>` -> which commits are then on no branch or tag
+- `rebase <base>` -> which commits get replayed with new SHAs
+
+`gc --prune`, `reflog expire`, `filter-branch`, `submodule foreach` and `bisect
+run` have no such preview; GitGuard says so.
 
 ### Repo-state guard
 
@@ -148,7 +156,7 @@ goal --> Planner --> ToolCall(run_git, argv) --> Validator --> Classifier --> ti
 | Module | Responsibility |
 |--------|----------------|
 | `classifier.py` | flag-aware read-only / mutating / destructive tiers |
-| `policy.py` | the exact flags under which a command may run without asking |
+| `policy.py` | the exact flags under which a command is known to be read-only or recoverable |
 | `validator.py` | grounds planner proposals against real repo state (ref existence, subcommand validity) |
 | `repostate.py` | the repo-state guard (branch, ahead/behind, dirty, conflicts) |
 | `preview.py` | plan-then-apply blast-radius previews (read-only) |
@@ -192,10 +200,12 @@ This is what lets the **entire safety machinery be tested deterministically**.
 pytest -q
 ```
 
-194 tests, all offline. The classifier gets the deepest coverage, including
+404 tests, all offline. The classifier gets the deepest coverage, including
 `tests/test_read_only_policy.py`: commands that once ran without a prompt are
 replayed through the agent with every approval declined, and the repository must
-come out unchanged. The repo-state guard and agent
+come out unchanged. `tests/test_labels_and_previews.py` runs destructive commands
+for real and checks that every lost file and commit was in the preview. The
+repo-state guard and agent
 loop run against **real throwaway git repos** in a tmp dir (real porcelain
 output, not mocks). CI (`.github/workflows/ci.yml`) runs the suite on Python
 3.9-3.12 plus an end-to-end CLI smoke test — no Ollama required.

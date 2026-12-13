@@ -97,7 +97,7 @@ class Agent:
                 self.on_event("done", {"summary": call.summary})
                 break
 
-            cls = classify(call.argv or [])
+            cls = classify(call.argv or [], is_commit=self.runner.is_commit)
             step = Step(call=call, tier=cls.tier.label)
             self.on_event("propose", {"call": call, "cls": cls, "state": state})
 
