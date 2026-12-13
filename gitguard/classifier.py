@@ -237,8 +237,10 @@ def _classify_remote(rest: list[str]) -> Classification:
     if verb in {"add", "rename", "set-url", "set-head", "set-branches", "prune", "update"}:
         net = verb in {"prune", "update"}
         return Classification(Tier.MUTATING, f"`git remote {verb}` reconfigures remotes", net)
-    # get-url / show / -v / (bare)
-    return Classification(Tier.READ_ONLY, "inspects remote configuration", verb == "show")
+    if verb == "show" and not _has(rest, "-n"):
+        return Classification(Tier.MUTATING, "contacts the remote", True)
+    # get-url / show -n / -v / (bare)
+    return Classification(Tier.READ_ONLY, "inspects remote configuration", False)
 
 
 def _classify_config(rest: list[str]) -> Classification:

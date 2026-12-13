@@ -22,7 +22,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from .gitcmd import GitRunner
+from .gitcmd import GitRunner, describe_setting
 from .policy import Parsed, Unrecognized, parse, rule, why_not_read_only
 
 
@@ -123,6 +123,10 @@ def _uncommitted(runner: GitRunner, *, base: str | None = None, paths: list[str]
               if line[0].islower() or line[0] == "S"]
     if hidden:
         raise _CannotTell(f"git was told to ignore edits to {len(hidden)} file(s), such as `{hidden[0]}`.")
+    # GitRunner doesn't look inside submodules; this setting makes git change them.
+    recurse = runner.run(["config", "--type=bool", "--get", "submodule.recurse"]).stdout.strip() == "true"
+    if recurse and any(line.startswith("160000 ") for line in _read(runner, "ls-files", "-s", "--", ":/")):
+        raise _CannotTell("`submodule.recurse` is on, so edits inside submodules may be lost as well.")
     files: dict[str, str] = {}
     # With a base, a version that is only staged is replaced as well.
     for against in ([base], ["--cached", base]) if base else ([],):
@@ -395,6 +399,10 @@ def _amend(call: Parsed, runner: GitRunner) -> list[str]:
 # --- the remote ---------------------------------------------------------------
 
 def _push(call: Parsed, runner: GitRunner) -> list[str]:
+    programs = runner.own_transport()
+    if programs:
+        raise _CannotTell(f"Asking the remote would run a program named in this repository's config "
+                          f"({describe_setting(programs[0])}).")
     # Local tracking refs may be out of date, so ask the remote. Every flag was
     # recognized by the rule; --no-verify keeps the pre-push hook from running.
     argv = ["push", "--dry-run", "--porcelain", "--no-verify"]
