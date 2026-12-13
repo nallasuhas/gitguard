@@ -80,19 +80,19 @@ surfaced (and warned about) on each turn.
 
 ### Command validation
 
-Before a proposed command reaches the classifier, it passes through a
-**validator** (`gitguard/validator.py`) that checks it against the actual
-repository state using read-only git queries:
+Before you are asked to approve a command, a **validator**
+(`gitguard/validator.py`) checks that it can work at all, using read-only git
+queries:
 
-- **Subcommand existence** — is `argv[0]` a real git subcommand? (via `git help -a`)
-- **Ref existence** — do branch/tag refs referenced in the command actually exist?
-  (via `git rev-parse --verify`)
-- **Redundancy** — is the command a no-op given the current state? (e.g.
-  switching to the branch you're already on)
+- **The subcommand exists**, counting your aliases and installed extensions
+- **The branch or commit exists**, for `switch`, `merge`, `rebase`, `cherry-pick`,
+  `revert` and `branch -d`
+- **It would do something**, so not switching to the branch you're already on
 
-A validation failure raises a `PlannerError` with a specific message, and the
-agent's retry loop feeds it back to the planner so it can propose a corrected
-command — the same pattern used for malformed JSON replies.
+It rejects only what git would certainly refuse; anything else passes, and git
+reports its own errors. A rejection is recorded as the outcome of that step, so
+the planner sees the reason ("there is no branch named 'faeture'. Local branches:
+feature, main") when it picks the next command.
 
 ---
 
@@ -157,7 +157,7 @@ goal --> Planner --> ToolCall(run_git, argv) --> Validator --> Classifier --> ti
 |--------|----------------|
 | `classifier.py` | flag-aware read-only / mutating / destructive tiers |
 | `policy.py` | the exact flags under which a command is known to be read-only or recoverable |
-| `validator.py` | grounds planner proposals against real repo state (ref existence, subcommand validity) |
+| `validator.py` | stops commands that cannot work (no such branch or subcommand) before you are asked |
 | `repostate.py` | the repo-state guard (branch, ahead/behind, dirty, conflicts) |
 | `preview.py` | plan-then-apply blast-radius previews (read-only) |
 | `agent.py` | the observe-decide-act loop + the permission gate + denied-command dedup |
@@ -200,7 +200,7 @@ This is what lets the **entire safety machinery be tested deterministically**.
 pytest -q
 ```
 
-404 tests, all offline. The classifier gets the deepest coverage, including
+492 tests, all offline. The classifier gets the deepest coverage, including
 `tests/test_read_only_policy.py`: commands that once ran without a prompt are
 replayed through the agent with every approval declined, and the repository must
 come out unchanged. `tests/test_labels_and_previews.py` runs destructive commands
@@ -222,10 +222,9 @@ output, not mocks). CI (`.github/workflows/ci.yml`) runs the suite on Python
   every turn and block/warn before the next command.
 - **Plan-then-apply.** Previewing a rebase or a hard reset from read-only
   queries turns "trust me" into "here are the exact commits and files at risk."
-- **Validation before classification.** The validator catches hallucinated
-  branch names and invented subcommands *before* they reach the safety gate,
-  feeding errors back to the planner for a retry — the same pattern used for
-  malformed JSON.
+- **Validation is not a safety measure.** The validator catches misspelt branches
+  and invented subcommands so you aren't asked to approve them. It is free to let
+  doubtful commands through, because the safety gate does not depend on it.
 
 ## License
 

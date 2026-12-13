@@ -155,7 +155,7 @@ class OneShot:
 def _run_with_every_prompt_declined(argv, root, monkeypatch):
     # The validator rejects some of these for unrelated reasons. Take it out so
     # the test measures the permission layer, which must hold by itself.
-    monkeypatch.setattr(agent_module, "validate", lambda call, runner, state: call)
+    monkeypatch.setattr(agent_module, "find_problem", lambda argv, runner, state: None)
     # Nothing here looks at the snapshot, and it costs seven git processes a step.
     monkeypatch.setattr(agent_module, "snapshot", lambda runner: RepoState(is_repo=True))
     runner = GitRunner(cwd=str(root / "repo"))

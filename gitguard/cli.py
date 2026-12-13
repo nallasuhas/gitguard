@@ -132,6 +132,9 @@ class Printer:
                 print(f"    {C.dim(ln)}")
             if len(lines) > 40:
                 print(f"    {C.dim(f'... ({len(lines) - 40} more lines)')}")
+        elif kind == "rejected":
+            print(f"  {C.yellow('not possible:')} git {' '.join(data['call'].argv or [])}")
+            print(f"    {C.dim(data['reason'])}")
         elif kind == "denied":
             print(f"  {C.dim('skipped: ' + data['reason'])}")
         elif kind == "done":
@@ -261,7 +264,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"\n{C.yellow('[halted]')} {result.halted_reason}")
 
     transcript.write(_record(goal, planner_name, runner.cwd, result))
-    return 0
+    return 1 if result.halted_reason else 0
 
 
 if __name__ == "__main__":

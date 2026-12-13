@@ -27,7 +27,7 @@ from .gitcmd import GitResult, GitRunner
 from .planner.base import Planner, PlannerError, Step, ToolCall
 from .preview import Preview, build_preview
 from .repostate import RepoState, snapshot
-from .validator import validate
+from .validator import find_problem
 
 
 @dataclass
@@ -80,6 +80,8 @@ class Agent:
         # Track denied commands so we can auto-decline repeats without pestering
         # the user, and detect a planner that's stuck in a denial loop.
         denied_argv: set[tuple[str, ...]] = set()
+        # Impossible commands, until something runs: that may make them possible.
+        rejected_argv: set[tuple[str, ...]] = set()
         consecutive_denials = 0
         max_consecutive_denials = 2  # halt if the planner keeps re-proposing denied cmds
 
@@ -101,16 +103,21 @@ class Agent:
             step = Step(call=call, tier=cls.tier.label)
             self.on_event("propose", {"call": call, "cls": cls, "state": state})
 
-            # Guardrail: if the planner re-proposes a command the user already
-            # denied, auto-decline it without prompting again. This prevents a
-            # model from pestering the user with the same gated command.
+            # Two reasons not to ask the user: they already said no to this very
+            # command, or it cannot work. Either way the reason goes into the
+            # history, which is how the planner learns of it.
             argv_key = tuple(call.argv or [])
             if argv_key in denied_argv:
-                step.executed = False
-                step.denied_reason = "auto-skipped: this command was already declined by the user"
+                skip, kind, repeated = "auto-skipped: this command was already declined by the user", "denied", True
+            else:
+                skip, kind = find_problem(call.argv or [], self.runner, state), "rejected"
+                repeated = argv_key in rejected_argv
+                rejected_argv.add(argv_key)
+            if skip:
+                step.denied_reason = skip
                 result.steps.append(step)
-                self.on_event("denied", {"call": call, "reason": step.denied_reason})
-                consecutive_denials += 1
+                self.on_event(kind, {"call": call, "reason": skip})
+                consecutive_denials = consecutive_denials + 1 if repeated else 0
                 if consecutive_denials >= max_consecutive_denials:
                     result.halted_reason = (
                         "planner is stuck re-proposing denied commands; "
@@ -133,6 +140,7 @@ class Agent:
 
             # A command was approved and will run — reset the denial streak.
             consecutive_denials = 0
+            rejected_argv.clear()
 
             res = self.runner.run(call.argv or [])
             step.executed = True
@@ -153,13 +161,7 @@ class Agent:
         last_err = None
         for _ in range(self.config.retries + 1):
             try:
-                call = self.planner.next_action(goal, history, state)
-                # Validate the proposed command against real repo state before
-                # it reaches the classifier/gate. A validation failure is a
-                # PlannerError the loop retries — same as a malformed JSON reply.
-                if call.action == "run_git" and state is not None:
-                    call = validate(call, self.runner, state)
-                return call
+                return self.planner.next_action(goal, history, state)
             except PlannerError as exc:
                 last_err = exc
                 self.on_event("planner_error", {"error": str(exc)})
