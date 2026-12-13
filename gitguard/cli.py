@@ -14,7 +14,8 @@ Flags:
     --explain        learning mode: propose + explain every command, run nothing
     --yes            auto-approve mutating/destructive commands (danger; scratch)
     --max-steps N    step budget before the loop halts (default 12)
-    --transcript F   append a JSON-lines transcript to F (default .gitguard/log.jsonl)
+    --transcript F   append a JSON-lines transcript to F (default: gitguard/log.jsonl
+                     inside the repo's .git folder, where it can't be committed)
     --no-color       disable ANSI color
 """
 
@@ -22,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import os
 import sys
 
 from .agent import Agent, AgentConfig, Confirmer, Decision, always_yes
@@ -30,7 +32,7 @@ from .gitcmd import GitRunner
 from .planner.base import ToolCall
 from .preview import Preview
 from .repostate import RepoState
-from .transcript import Transcript, TranscriptRecord, TranscriptStep
+from .transcript import Transcript, TranscriptRecord, TranscriptStep, redact
 
 # --- tiny ANSI helper (no third-party deps) ----------------------------------
 
@@ -183,10 +185,17 @@ def _record(goal: str, planner: str, cwd: str, result) -> TranscriptRecord:
         rec.steps.append(TranscriptStep(
             argv=s.call.argv or [], tier=s.tier, rationale=s.call.rationale,
             executed=s.executed, exit_code=exit_code,
-            output_preview=(s.output[:500] if s.output else ""),
+            # Redact first: a credential cut in half is no longer recognizable.
+            output_preview=redact(s.output or "")[:500],
             denied_reason=s.denied_reason,
         ))
     return rec
+
+
+def _default_log(runner: GitRunner) -> str:
+    # The common directory, so that all worktrees of a repository share one log.
+    git_dir = runner.run(["rev-parse", "--git-common-dir"]).stdout.strip()
+    return os.path.join(runner.cwd, git_dir, "gitguard", "log.jsonl")
 
 
 def _replay(transcript: Transcript) -> int:
@@ -217,7 +226,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--explain", action="store_true", help="explain each command, run nothing")
     p.add_argument("--yes", action="store_true", help="auto-approve gated commands (scratch repos only!)")
     p.add_argument("--max-steps", type=int, default=12)
-    p.add_argument("--transcript", default=".gitguard/log.jsonl")
+    p.add_argument("--transcript", default=None)
     p.add_argument("--no-color", action="store_true")
     args = p.parse_args(argv)
 
@@ -229,11 +238,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.no_color or not sys.stdout.isatty():
         C.enabled = False
 
-    transcript = Transcript(args.transcript)
-
     goal = " ".join(args.goal).strip()
-    if goal == "replay":
-        return _replay(transcript)
+    if goal == "replay" and args.transcript is not None:
+        return _replay(Transcript(args.transcript))
     if not goal:
         p.print_help()
         return 2
@@ -244,6 +251,10 @@ def main(argv: list[str] | None = None) -> int:
         print(C.dim("cd into a repo, pass --repo PATH, or make a scratch one: "
                     "scripts/make_scratch_repo.sh"))
         return 1
+
+    transcript = Transcript(_default_log(runner) if args.transcript is None else args.transcript)
+    if goal == "replay":
+        return _replay(transcript)
 
     planner_name = "offline" if args.offline else "ollama"
     from .planner.ollama import build_planner
