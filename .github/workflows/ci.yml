@@ -5,12 +5,22 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
+      fail-fast: false
       matrix:
-        python-version: ["3.9", "3.11", "3.12"]
+        os: [ubuntu-latest, windows-latest]
+        # The oldest supported version and the newest; they break for opposite reasons.
+        python-version: ["3.9", "3.14"]
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
 
@@ -32,9 +42,9 @@ jobs:
       - name: Test
         run: pytest -q
 
-      - name: Smoke test the CLI end-to-end (offline planner, scratch repo)
+      - name: Smoke test the installed command (offline planner, scratch repo)
         run: |
-          ./scripts/make_scratch_repo.sh
+          python scripts/make_scratch_repo.py
           gitguard --offline --no-color --repo scratch-repo "show me the recent history"
           gitguard --offline --no-color --explain --repo scratch-repo \
             "undo my last commit but keep the changes"

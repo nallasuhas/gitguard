@@ -200,15 +200,16 @@ This is what lets the **entire safety machinery be tested deterministically**.
 pytest -q
 ```
 
-492 tests, all offline. The classifier gets the deepest coverage, including
+495 tests, all offline. The classifier gets the deepest coverage, including
 `tests/test_read_only_policy.py`: commands that once ran without a prompt are
 replayed through the agent with every approval declined, and the repository must
 come out unchanged. `tests/test_labels_and_previews.py` runs destructive commands
 for real and checks that every lost file and commit was in the preview. The
 repo-state guard and agent
 loop run against **real throwaway git repos** in a tmp dir (real porcelain
-output, not mocks). CI (`.github/workflows/ci.yml`) runs the suite on Python
-3.9-3.12 plus an end-to-end CLI smoke test — no Ollama required.
+output, not mocks). CI (`.github/workflows/ci.yml`) runs the suite on Linux
+and Windows with Python 3.9 and 3.14, plus an end-to-end CLI smoke test — no
+Ollama required.
 
 ---
 

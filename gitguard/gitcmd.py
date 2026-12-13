@@ -71,15 +71,17 @@ class GitRunner:
                 cwd=self.cwd,
                 env=env,
                 capture_output=True,
-                text=True,
+                # Not the locale's encoding, which on Windows can't decode git's output.
+                encoding="utf-8",
+                errors="replace",
                 timeout=self.timeout,
             )
         except subprocess.TimeoutExpired as exc:
             return GitResult(
                 argv=args,
                 returncode=124,
-                stdout=exc.stdout.decode() if isinstance(exc.stdout, bytes) else (exc.stdout or ""),
-                stderr=exc.stderr.decode() if isinstance(exc.stderr, bytes) else (exc.stderr or ""),
+                stdout=exc.stdout.decode("utf-8", "replace") if isinstance(exc.stdout, bytes) else (exc.stdout or ""),
+                stderr=exc.stderr.decode("utf-8", "replace") if isinstance(exc.stderr, bytes) else (exc.stderr or ""),
                 timed_out=True,
             )
         except FileNotFoundError:

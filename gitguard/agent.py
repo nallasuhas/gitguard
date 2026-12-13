@@ -20,7 +20,7 @@ destructive command without a human seeing the blast radius first.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Callable
+from typing import Callable, Optional
 
 from .classifier import Classification, Tier, classify
 from .gitcmd import GitResult, GitRunner
@@ -41,7 +41,8 @@ class Decision:
 # A confirmer receives the proposed call, its classification, and an optional
 # preview, and returns a Decision. The CLI supplies an interactive one; tests
 # and `--yes`/`--explain` modes supply automatic ones.
-Confirmer = Callable[[ToolCall, Classification, Preview | None, RepoState], Decision]
+# (Evaluated at run time, so `Preview | None` would fail on Python 3.9.)
+Confirmer = Callable[[ToolCall, Classification, Optional[Preview], RepoState], Decision]
 
 
 @dataclass

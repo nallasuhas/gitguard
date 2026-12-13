@@ -221,6 +221,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--no-color", action="store_true")
     args = p.parse_args(argv)
 
+    # A redirected stdout on Windows can't encode `↑` or an emoji in a commit
+    # message. Print `?` for those rather than crash halfway through a goal.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="replace")
+
     if args.no_color or not sys.stdout.isatty():
         C.enabled = False
 
