@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from .gitcmd import GitRunner
+from .gitcmd import GitRunner, describe_setting
 
 
 @dataclass
@@ -77,6 +77,12 @@ def snapshot(runner: GitRunner) -> RepoState:
         st.warnings.append("Current directory is not inside a git work tree.")
         return st
     st.is_repo = True
+
+    programs = sorted({describe_setting(key) for key in runner.own_programs()})
+    if programs:
+        st.warnings.append(
+            f"This repository's own config names programs for git to run: {', '.join(programs)}. "
+            "GitGuard ignores them until you approve a command, which may then run them.")
 
     # Branch / detached HEAD.
     head = runner.run(["symbolic-ref", "--quiet", "--short", "HEAD"])

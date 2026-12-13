@@ -143,7 +143,7 @@ class Agent:
             consecutive_denials = 0
             rejected_argv.clear()
 
-            res = self.runner.run(call.argv or [])
+            res = self.runner.run(call.argv or [], approved=cls.tier != Tier.READ_ONLY)
             step.executed = True
             step.output = res.summary()
             result.steps.append(step)

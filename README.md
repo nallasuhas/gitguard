@@ -38,7 +38,7 @@ git branch -D old-feature  -> destructive (deletes unmerged work)
 git branch --del old       -> destructive (not recognised, so assume the worst)
 ```
 
-Three principles keep it honest:
+Four principles keep it honest:
 
 1. **Fail safe.** `gitguard/policy.py` lists the flags under which a command is
    known to be read-only, or known to lose no work. If *any* part of a command is
@@ -53,6 +53,12 @@ Three principles keep it honest:
    from dry runs and queries that must pass the same read-only list. If the
    command isn't fully understood or a query fails, the preview says it can't
    tell, and you must type `yes` in full instead of `y`.
+4. **The repository is not trusted.** Its `.git/config` and hooks can name programs
+   that git starts even for `git status`; a repo sent as a zip file can carry such
+   traps. GitGuard switches them off for every command you haven't approved, and
+   warns you about the ones named in the config. Commands you approve run like
+   normal git, hooks included. It also never runs a `git.exe` lying in the current folder, as
+   Windows otherwise would.
 
 ### Plan-then-apply previews
 
@@ -200,11 +206,13 @@ This is what lets the **entire safety machinery be tested deterministically**.
 pytest -q
 ```
 
-495 tests, all offline. The classifier gets the deepest coverage, including
+518 tests, all offline. The classifier gets the deepest coverage, including
 `tests/test_read_only_policy.py`: commands that once ran without a prompt are
 replayed through the agent with every approval declined, and the repository must
 come out unchanged. `tests/test_labels_and_previews.py` runs destructive commands
-for real and checks that every lost file and commit was in the preview. The
+for real and checks that every lost file and commit was in the preview.
+`tests/test_untrusted_repo.py` plants programs in a repository and checks that they
+never run unasked. The
 repo-state guard and agent
 loop run against **real throwaway git repos** in a tmp dir (real porcelain
 output, not mocks). CI (`.github/workflows/ci.yml`) runs the suite on Linux

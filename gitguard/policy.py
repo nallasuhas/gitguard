@@ -25,9 +25,9 @@ Known exceptions, accepted because git behaves this way in everyday use:
 ``switch``, ``merge`` and ``pull`` overwrite *ignored* files that the other side
 tracks, and ``fetch --prune`` forgets branches that were deleted on the remote.
 
-Out of scope: programs named in git *config* (``core.fsmonitor``,
-``diff.external``, textconv drivers) and hooks. Those run for an ordinary
-``git diff`` or ``git commit`` and have to be disabled where git is launched.
+Programs named in git *config* (``core.fsmonitor``, ``diff.external``, filters) and
+hooks are handled elsewhere: ``gitcmd.GitRunner`` switches them off for every
+command the user has not approved.
 """
 
 from __future__ import annotations
@@ -130,7 +130,9 @@ READ_RULES = {
     "tag": [rule("--list -l -n", valued="--contains --points-at", prefixes="--sort --format",
                  max_positionals=0),
             rule("--list -l", requires="--list -l")],
-    "remote": rule("-v --verbose --push --all", verbs="get-url show", max_positionals=1),
+    # `remote show X` contacts the remote unless -n is given.
+    "remote": [rule("-v --verbose --push --all", verbs="get-url", max_positionals=1),
+               rule("-n", verbs="show", bare_ok=False, requires="-n", max_positionals=1)],
     "config": [rule("--get --get-all --get-regexp --list -l --global --local --system "
                     "--show-origin --show-scope --name-only --null -z", max_positionals=2, options_first=True,
                     requires="--get --get-all --get-regexp --list -l"),
@@ -141,7 +143,7 @@ READ_RULES = {
     "stash": rule("-p --patch --stat --numstat --name-only --oneline", verbs="list show", bare_ok=False,
                   max_positionals=1),
     "reflog": rule("--oneline --all", valued="-n", prefixes="--date", verbs="show", count=True),
-    "submodule": rule("--recursive --cached", verbs="status summary"),
+    "submodule": rule("--recursive --cached", verbs="status"),
     "bisect": rule(verbs="log", bare_ok=False, max_positionals=0),
     # One argument reads the ref; two arguments write it.
     "symbolic-ref": rule("--short -q --quiet", max_positionals=1),
@@ -158,7 +160,7 @@ READ_RULES = {
                      prefixes="--exclude --glob --max-count --since --until --author", count=True),
     "merge-base": rule("--all --is-ancestor --octopus --fork-point"),
     "name-rev": rule("--tags --name-only --always"),
-    "describe": rule("--tags --all --always --long --exact-match --contains --dirty",
+    "describe": rule("--tags --all --always --long --exact-match --contains",
                      valued="--match", prefixes="--abbrev --match"),
     "cherry": rule("-v"),
     "cat-file": rule("-t -s -e -p"),
@@ -221,13 +223,15 @@ RECOVERABLE_RULES = {
     "rm": rule("-r --cached -q --quiet -n --dry-run", min_positionals=1),
     "mv": rule("-v --verbose -k -n --dry-run", min_positionals=2),
     "remote": rule("-v --verbose -f --fetch --tags --push --add -a --auto",
-                   verbs="add rename set-url set-head set-branches prune update", bare_ok=False),
+                   verbs="add rename set-url set-head set-branches prune update show", bare_ok=False),
     # classify() also checks the key: many settings name a program to run.
     "config": [rule("--global --local --add", min_positionals=1, max_positionals=2, options_first=True),
                rule(verbs="set", bare_ok=False, min_positionals=2, max_positionals=2)],
     # Not `remove` or `prune`: ignored files and a detached HEAD's commits go too.
     "worktree": rule("-q --quiet --detach", valued="-b", verbs="add move lock unlock repair", bare_ok=False),
-    "submodule": rule("--init --recursive -q --quiet", verbs="add init update sync", bare_ok=False),
+    "submodule": rule("--init --recursive -q --quiet", verbs="add init update sync summary", bare_ok=False),
+    # Reads, but they look inside submodules, whose own config may name programs.
+    "describe": rule("--tags --all --always --long --dirty"),
     "bisect": rule(verbs="start good bad new old reset skip next terms", bare_ok=False),
     "notes": rule(valued="-m", verbs="add append list show", bare_ok=False),
     # The other verbs can delete directories that still hold ignored files.
